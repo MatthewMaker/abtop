@@ -1768,6 +1768,24 @@ fn push_chat_message(messages: &mut Vec<ChatMessage>, role: ChatRole, text: Stri
     }
 }
 
+/// A skill or custom slash-command invocation, as Claude Code writes it
+/// (`<command-message>…</command-message><command-name>/name</command-name>
+/// <command-args>…</command-args>`), rendered the way the user typed it:
+/// "/name args". `None` for any other text.
+fn command_invocation(raw: &str) -> Option<String> {
+    let name = tag_text(raw, "command-name")?;
+    let args = tag_text(raw, "command-args").unwrap_or("");
+    Some(format!("{name} {args}").trim().to_string())
+}
+
+/// Trimmed text between `<tag>` and `</tag>` in `s`, if both are present.
+fn tag_text<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let start = s.find(&open)? + open.len();
+    let end = start + s[start..].find(&format!("</{tag}>"))?;
+    Some(s[start..end].trim())
+}
+
 fn extract_chat_text(message: &Value) -> String {
     let raw = match message.get("content") {
         Some(Value::String(s)) => s.clone(),
@@ -1787,7 +1805,7 @@ fn extract_chat_text(message: &Value) -> String {
             .join(" "),
         _ => String::new(),
     };
-    clean_chat_text(&raw, 500)
+    clean_chat_text(&command_invocation(&raw).unwrap_or(raw), 500)
 }
 
 fn clean_chat_text(raw: &str, max: usize) -> String {
@@ -1846,6 +1864,8 @@ fn extract_prompt_text(message: &Value) -> String {
         }
         _ => return String::new(),
     };
+
+    let raw = command_invocation(&raw).unwrap_or(raw);
 
     // Clean up: remove image markers, code blocks, markdown headers
     let cleaned: String = raw
@@ -2353,6 +2373,30 @@ mod tests {
         let result = parse_transcript(file.path(), 0);
 
         assert_eq!(result.last_context_tokens, 12_004);
+    }
+
+    #[test]
+    fn test_parse_transcript_skill_invocation_shows_as_slash_command() {
+        // Skill / custom-command invocations reach the model, so they are real
+        // prompts, but their content is an XML wrapper. Show "/name args".
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write_lines(
+            &mut file,
+            &[
+                r#"{"type":"user","timestamp":"2026-03-28T15:00:00Z","message":{"role":"user","content":"<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the auth\nmodule</command-args>"}}"#,
+                r#"{"type":"user","timestamp":"2026-03-28T15:01:00Z","message":{"role":"user","content":"<command-message>simplify</command-message>\n<command-name>/simplify</command-name>"}}"#,
+            ],
+        );
+
+        let result = parse_transcript(file.path(), 0);
+
+        assert_eq!(result.initial_prompt, "/review the auth module");
+        let chat: Vec<&str> = result
+            .chat_messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect();
+        assert_eq!(chat, ["/review the auth module", "/simplify"]);
     }
 
     #[test]
