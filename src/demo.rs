@@ -28,6 +28,7 @@ pub fn populate_demo(app: &mut App) {
             session_id: "a1b2c3d4-5678-9abc-def0-111111111111".into(),
             cwd: "/Users/demo/webshop".into(),
             project_name: "webshop".into(),
+            custom_title: String::new(),
             started_at: now - 2 * 3600 * 1000, // 2h ago
             status: SessionStatus::Executing,
             model: "claude-opus-4-6".into(),
@@ -260,6 +261,7 @@ pub fn populate_demo(app: &mut App) {
             session_id: "b2c3d4e5-6789-abcd-ef01-222222222222".into(),
             cwd: "/Users/demo/ml-pipeline".into(),
             project_name: "ml-pipeline".into(),
+            custom_title: String::new(),
             started_at: now - 47 * 60 * 1000, // 47m ago
             status: SessionStatus::Waiting,
             model: "claude-sonnet-4-6".into(),
@@ -318,6 +320,7 @@ pub fn populate_demo(app: &mut App) {
             session_id: "c3d4e5f6-789a-bcde-f012-333333333333".into(),
             cwd: "/Users/demo/api-server".into(),
             project_name: "api-server".into(),
+            custom_title: String::new(),
             started_at: now - 15 * 60 * 1000, // 15m ago
             status: SessionStatus::Executing,
             model: "claude-haiku-4-5".into(),
@@ -423,6 +426,7 @@ pub fn populate_demo(app: &mut App) {
             session_id: "d4e5f6a7-89ab-cdef-0123-444444444444".into(),
             cwd: "/Users/demo/data-viz".into(),
             project_name: "data-viz".into(),
+            custom_title: String::new(),
             started_at: now - 5 * 60 * 1000, // 5m ago
             status: SessionStatus::Thinking,
             model: "gpt-5.4".into(),
@@ -478,6 +482,7 @@ pub fn populate_demo(app: &mut App) {
             session_id: "ses_e5f6a7b8-9abc-def0-1234-555555555555".into(),
             cwd: "/Users/demo/infra".into(),
             project_name: "infra".into(),
+            custom_title: String::new(),
             started_at: now - 8 * 60 * 1000, // 8m ago
             status: SessionStatus::Thinking,
             model: "ollama/qwen3:14b".into(),

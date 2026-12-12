@@ -637,6 +637,7 @@ impl CodexCollector {
                 session_id: result.session_id,
                 cwd: result.cwd,
                 project_name,
+                custom_title: String::new(),
                 started_at: result.started_at,
                 status,
                 model: result.model,

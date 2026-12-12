@@ -491,6 +491,11 @@ impl ClaudeCollector {
                         prev.last_assistant_ts_ms = delta.last_assistant_ts_ms;
                         prev.last_user_ts_ms = delta.last_user_ts_ms;
                     }
+                    // Newest wins; an empty delta (no such line this tick)
+                    // keeps the cached value.
+                    if !delta.custom_title.is_empty() {
+                        prev.custom_title = delta.custom_title;
+                    }
                     if prev.initial_prompt.is_empty() && !delta.initial_prompt.is_empty() {
                         prev.initial_prompt = delta.initial_prompt;
                     }
@@ -531,6 +536,7 @@ impl ClaudeCollector {
             new_offset: 0,
             file_identity: (0, 0),
             token_history: Vec::new(),
+            custom_title: String::new(),
             initial_prompt: String::new(),
             first_assistant_text: String::new(),
             chat_messages: Vec::new(),
@@ -680,6 +686,7 @@ impl ClaudeCollector {
             session_id: sf.session_id,
             cwd: sf.cwd,
             project_name,
+            custom_title: cached.custom_title.clone(),
             started_at: sf.started_at,
             status,
             model,
@@ -1267,6 +1274,8 @@ struct TranscriptResult {
     /// even when the new file is the same size or larger.
     file_identity: (u64, u64),
     token_history: Vec<u64>,
+    /// Newest `custom-title` value (user-set session name).
+    custom_title: String,
     initial_prompt: String,
     /// First assistant response text (text blocks only, no tool_use)
     first_assistant_text: String,
@@ -1353,6 +1362,7 @@ fn parse_transcript_with_previous(
         new_offset: from_offset,
         file_identity: identity,
         token_history: Vec::new(),
+        custom_title: String::new(),
         initial_prompt: String::new(),
         first_assistant_text: String::new(),
         chat_messages: Vec::new(),
@@ -1461,6 +1471,16 @@ fn parse_transcript_with_previous(
                         .unwrap_or(0);
 
                     match val.get("type").and_then(|t| t.as_str()) {
+                        // User-set session name (`/rename`); newest line wins.
+                        Some("custom-title") => {
+                            if let Some(raw) = val.get("customTitle").and_then(|v| v.as_str()) {
+                                let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                                let title = truncate(&super::sanitize_terminal_text(&flat), 50);
+                                if !title.is_empty() {
+                                    result.custom_title = title;
+                                }
+                            }
+                        }
                         Some("assistant") => {
                             result.turn_count += 1;
                             // Clear previous task on each new turn so stale tasks
@@ -2871,6 +2891,82 @@ n/Users/bob/.claude-alt/projects/-Users-bob-project/session.jsonl
         assert_eq!(session.session_id, session_id);
         assert_eq!(session.initial_prompt, "libproc prompt");
         assert_eq!(session.total_input_tokens, 12);
+    }
+
+    #[test]
+    fn test_parse_transcript_custom_title_newest_wins() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write_lines(
+            &mut file,
+            &[
+                r#"{"type":"custom-title","customTitle":"client","sessionId":"s"}"#,
+                r#"{"type":"custom-title","customTitle":"back\u0007end\u202e\n","sessionId":"s"}"#,
+            ],
+        );
+        let result = parse_transcript(file.path(), 0);
+        assert_eq!(result.custom_title, "backend");
+    }
+
+    #[test]
+    fn test_load_session_custom_title_survives_incremental_parse() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join(".claude");
+        let sessions = profile.join("sessions");
+        let projects = profile.join("projects");
+        let cwd = temp.path().join("repo");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let pid = 5353;
+        let session_id = "session-5353";
+        let session_path = sessions.join(format!("{}.json", pid));
+        write_session_file(&session_path, pid, session_id, &cwd);
+        let transcript_path = write_transcript(&projects, &cwd, session_id, "first ask");
+        let mut transcript = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript_path)
+            .unwrap();
+        writeln!(
+            transcript,
+            r#"{{"type":"custom-title","customTitle":"backend","sessionId":"{}"}}"#,
+            session_id
+        )
+        .unwrap();
+        transcript.flush().unwrap();
+
+        let mut collector = ClaudeCollector::new();
+        let process_info = make_proc_info(pid, "claude");
+        let children_map = HashMap::new();
+        let ports = HashMap::new();
+        let config = ConfigDir::new(profile);
+        let ctx =
+            build_discovery_context(&[(session_path.clone(), config.clone())], &process_info, 0);
+        let mut load = || {
+            collector
+                .load_session(
+                    &session_path,
+                    &config,
+                    &process_info,
+                    &children_map,
+                    &ports,
+                    &ctx,
+                )
+                .unwrap()
+        };
+
+        let first = load();
+        assert_eq!(first.custom_title, "backend");
+        assert_eq!(first.project_name, "repo");
+
+        // Next tick: a new prompt arrives with no custom-title line.
+        writeln!(
+            transcript,
+            r#"{{"type":"user","timestamp":"2026-03-28T15:05:00Z","message":{{"role":"user","content":"second ask"}}}}"#
+        )
+        .unwrap();
+        transcript.flush().unwrap();
+        assert_eq!(load().custom_title, "backend");
     }
 
     #[test]

@@ -200,6 +200,7 @@ impl OpenCodeCollector {
                 session_id: ds.id.clone(),
                 cwd: ds.directory.clone(),
                 project_name,
+                custom_title: String::new(),
                 started_at: ds.time_created,
                 status,
                 model,

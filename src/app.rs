@@ -639,6 +639,7 @@ impl App {
 
     fn session_matches(s: &AgentSession, query: &str) -> bool {
         s.project_name.to_lowercase().contains(query)
+            || s.custom_title.to_lowercase().contains(query)
             || s.model.to_lowercase().contains(query)
             || s.session_id.to_lowercase().contains(query)
             || s.initial_prompt.to_lowercase().contains(query)
@@ -1022,6 +1023,7 @@ mod tests {
             session_id: String::new(),
             cwd: String::new(),
             project_name: String::new(),
+            custom_title: String::new(),
             started_at: 0,
             status: SessionStatus::Waiting,
             model: String::new(),

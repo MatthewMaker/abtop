@@ -137,6 +137,11 @@ Key line types:
 { "type": "user", "timestamp": "...", "version": "2.1.86", "gitBranch": "main", "message": { "role": "user", "content": "..." } }
 ```
 
+**`custom-title`** (user-set session name, e.g. from `/rename`; newest line wins; shown in place of the project name in the Sessions table):
+```json
+{ "type": "custom-title", "customTitle": "backend", "sessionId": "..." }
+```
+
 **`last-prompt`** (session tail marker):
 ```json
 { "type": "last-prompt", "lastPrompt": "...", "sessionId": "..." }

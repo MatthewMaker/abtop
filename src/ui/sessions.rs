@@ -193,7 +193,7 @@ pub(crate) fn draw_sessions_panel_active(
             )));
         }
         cells.push(Cell::from(Span::styled(
-            truncate_str(&session.project_name, project_w as usize),
+            truncate_str(session.display_name(), project_w as usize),
             Style::default().fg(theme.title),
         )));
         if show_session_id {
@@ -593,7 +593,7 @@ pub(crate) fn draw_sessions_panel_active(
                 &session.session_id
             };
             let session_ref = if header_area.width <= 80 {
-                format!("►{} · {}", sid_short, session.project_name)
+                format!("►{} · {}", sid_short, session.display_name())
             } else {
                 format!("►{} · {}", session.session_id, session.cwd)
             };
@@ -1284,6 +1284,7 @@ mod tests {
             session_id: "codex-session".into(),
             cwd: "/tmp/project".into(),
             project_name: "project".into(),
+            custom_title: String::new(),
             started_at: 0,
             status: SessionStatus::Waiting,
             model: "gpt-5".into(),
@@ -1446,6 +1447,33 @@ mod tests {
     }
 
     #[test]
+    fn session_table_shows_custom_title_as_project() {
+        let mut app = App::new_with_config(Theme::default(), &[], PanelVisibility::default());
+        let mut session = test_session("first111", "repo");
+        session.custom_title = "backend".into();
+        app.sessions = vec![session];
+
+        let backend = TestBackend::new(120, 14);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 14,
+        };
+        terminal
+            .draw(|f| draw_sessions_panel(f, &app, area, &app.theme))
+            .unwrap();
+
+        let text = format!("{}", terminal.backend());
+        let row = text.lines().find(|l| l.contains("first111")).unwrap();
+        assert!(
+            row.contains(" backend ") && !row.contains(" repo "),
+            "custom title should replace the project name\n{text}"
+        );
+    }
+
+    #[test]
     fn session_table_repaints_selection_marker_when_moving() {
         let mut app = App::new_with_config(Theme::default(), &[], PanelVisibility::default());
         app.sessions = vec![
@@ -1485,6 +1513,7 @@ mod tests {
             session_id: session_id.into(),
             cwd: format!("/tmp/{project_name}"),
             project_name: project_name.into(),
+            custom_title: String::new(),
             started_at: 0,
             status: SessionStatus::Waiting,
             model: "claude-opus-4-6".into(),

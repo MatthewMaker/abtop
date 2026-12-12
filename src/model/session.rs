@@ -170,6 +170,8 @@ pub struct AgentSession {
     pub session_id: String,
     pub cwd: String,
     pub project_name: String,
+    /// User-set session name (Claude `custom-title` transcript lines); empty if unset.
+    pub custom_title: String,
     pub started_at: u64,
     pub status: SessionStatus,
     pub model: String,
@@ -226,6 +228,16 @@ pub struct AgentSession {
 }
 
 impl AgentSession {
+    /// Label for this session in the UI: the user-set title when there is
+    /// one, otherwise the project name.
+    pub fn display_name(&self) -> &str {
+        if self.custom_title.is_empty() {
+            &self.project_name
+        } else {
+            &self.custom_title
+        }
+    }
+
     pub fn total_tokens(&self) -> u64 {
         self.total_input_tokens
             + self.total_output_tokens
@@ -301,6 +313,7 @@ mod tests {
             session_id: String::new(),
             cwd: String::new(),
             project_name: String::new(),
+            custom_title: String::new(),
             started_at: 0,
             status: SessionStatus::Waiting,
             model: String::new(),
@@ -334,6 +347,15 @@ mod tests {
             file_accesses: Vec::new(),
             config_root: String::new(),
         }
+    }
+
+    #[test]
+    fn display_name_prefers_custom_title() {
+        let mut s = make_session(0, 0, 0, 0);
+        s.project_name = "repo".into();
+        assert_eq!(s.display_name(), "repo");
+        s.custom_title = "backend".into();
+        assert_eq!(s.display_name(), "backend");
     }
 
     #[test]
