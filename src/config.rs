@@ -37,6 +37,9 @@ pub struct AppConfig {
     /// UI language override. Empty string means auto-detect from `LANG`.
     /// Recognized values: "en", "zh" (anything starting with "zh" maps to Simplified Chinese).
     pub language: String,
+    /// Shell command that prints terminal devices in the order their sessions
+    /// should be listed (see [`crate::order`]). Empty means newest first.
+    pub order_command: String,
 }
 
 impl Default for AppConfig {
@@ -47,6 +50,7 @@ impl Default for AppConfig {
             claude_config_dirs: Vec::new(),
             panels: PanelVisibility::default(),
             language: String::new(),
+            order_command: String::new(),
         }
     }
 }
@@ -78,6 +82,11 @@ fn parse_config_body(content: &str) -> AppConfig {
         }
         if let Some((key, val)) = line.split_once('=') {
             let key = key.trim();
+            if key == "order_command" {
+                // Before the comment stripping below: a command may contain `#`.
+                config.order_command = parse_command(val);
+                continue;
+            }
             // Strip quotes (double or single) and inline comments
             let val = val.trim();
             let val = if let Some(comment_pos) = val.find('#') {
@@ -117,6 +126,19 @@ fn parse_bool(raw: &str) -> Option<bool> {
         "false" => Some(false),
         _ => None,
     }
+}
+
+/// Parse a quoted string verbatim up to its closing quote (no escapes, so a
+/// command containing one kind of quote is written in the other). An unquoted
+/// value ends at an inline comment.
+fn parse_command(raw: &str) -> String {
+    let raw = raw.trim();
+    for quote in ['"', '\''] {
+        if let Some(rest) = raw.strip_prefix(quote) {
+            return rest.split(quote).next().unwrap_or("").trim().to_string();
+        }
+    }
+    raw.split('#').next().unwrap_or("").trim().to_string()
 }
 
 /// Parse a simple one-line TOML string array like `["a", "b"]`.
@@ -260,6 +282,19 @@ mod tests {
         let cfg = parse_config_body(r#"claude_config_dirs = ["~/.claude-personal"]"#);
 
         assert_eq!(cfg.claude_config_dirs, vec![home.join(".claude-personal")]);
+    }
+
+    #[test]
+    fn parse_config_body_loads_order_command() {
+        let command = |body: &str| parse_config_body(body).order_command;
+        assert_eq!(command("theme = \"btop\""), "");
+        assert_eq!(command("order_command = \"my-order\""), "my-order");
+        assert_eq!(command("order_command = \"my-order\" # note"), "my-order");
+        assert_eq!(command("order_command = my-order # note"), "my-order");
+        assert_eq!(
+            command(r##"order_command = 'tmux list-panes -a -F "#{pane_tty}"'"##),
+            r##"tmux list-panes -a -F "#{pane_tty}""##
+        );
     }
 
     fn theme_update(name: &str) -> Vec<(&'static str, String)> {

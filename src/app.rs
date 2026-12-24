@@ -1,6 +1,7 @@
 use crate::collector::{read_rate_limits, McpServer, MultiCollector};
 use crate::host_info::{AgentAggregate, HostMetrics, HostSampler};
 use crate::model::{AgentSession, OrphanPort, RateLimitInfo, SessionStatus};
+use crate::order::SessionOrder;
 use crate::theme::Theme;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -144,8 +145,10 @@ pub struct App {
     pub orphan_ports: Vec<OrphanPort>,
     /// Transient status message shown in the footer (auto-clears after 3s).
     pub status_msg: Option<(String, Instant)>,
-    /// Kill confirmation: (selected_index, timestamp). Expires after 2s.
-    kill_confirm: Option<(usize, Instant)>,
+    /// User-defined list order (`order_command`); `None` keeps newest first.
+    order: Option<SessionOrder>,
+    /// Kill confirmation: ((pid, session id), timestamp). Expires after 2s.
+    kill_confirm: Option<((u32, String), Instant)>,
     pub theme: Theme,
     pub show_context: bool,
     pub show_quota: bool,
@@ -221,6 +224,7 @@ impl App {
             summary_tx: tx,
             orphan_ports: Vec::new(),
             status_msg: None,
+            order: None,
             kill_confirm: None,
             theme,
             show_context: panels.context,
@@ -249,6 +253,12 @@ impl App {
             help_open: false,
             view_open: false,
         }
+    }
+
+    /// Order the session list by the output of this shell command (see
+    /// [`crate::order`]). An empty command restores the default order.
+    pub fn set_order_command(&mut self, command: &str) {
+        self.order = (!command.trim().is_empty()).then(|| SessionOrder::new(command));
     }
 
     pub fn toggle_help(&mut self) {
@@ -540,15 +550,17 @@ impl App {
     /// spawn subprocesses or consume the user's Claude quota.
     pub fn tick_no_summaries(&mut self) {
         self.collector.set_mcp_suppress(self.mcp_suppress_sessions);
-        self.sessions = self.collector.collect();
+        let mut sessions = self.collector.collect();
+        if let Some(order) = &mut self.order {
+            order.refresh();
+            // Stable, so sessions it doesn't list stay newest first.
+            sessions.sort_by_key(|s| order.rank(s.pid));
+        }
+        self.set_sessions(sessions);
         self.orphan_ports = self.collector.orphan_ports.clone();
         self.mcp_servers = self.collector.mcp_servers.clone();
         self.host_metrics = self.host_sampler.sample();
         self.agent_aggregate = AgentAggregate::from_sessions(&self.sessions);
-        if self.selected >= self.sessions.len() && !self.sessions.is_empty() {
-            self.selected = self.sessions.len() - 1;
-        }
-        self.clamp_selection_to_visible();
 
         // Compute rate as sum of per-session deltas (stable across session churn).
         // Update prev_tokens in place; stale entries are harmless (bounded by
@@ -580,6 +592,26 @@ impl App {
         }
 
         promote_waiting_to_rate_limited(&mut self.sessions, &self.rate_limits);
+    }
+
+    /// Replace the session list, keeping the same session selected wherever it
+    /// lands. Falls back to the PID alone because `/clear` changes the session id
+    /// of a running process. If the session is gone, the row stays selected.
+    fn set_sessions(&mut self, sessions: Vec<AgentSession>) {
+        let selected = self.sessions.get(self.selected).map(session_key);
+        self.sessions = sessions;
+        if let Some(key) = selected {
+            let found = self
+                .sessions
+                .iter()
+                .position(|s| session_key(s) == key)
+                .or_else(|| self.sessions.iter().position(|s| s.pid == key.0));
+            if let Some(index) = found {
+                self.selected = index;
+            }
+        }
+        self.selected = self.selected.min(self.sessions.len().saturating_sub(1));
+        self.clamp_selection_to_visible();
     }
 
     /// Drain completed summary results and spawn retries. Does NOT recollect
@@ -749,8 +781,9 @@ impl App {
         }
 
         // Check if we have a pending confirmation for this exact session
-        if let Some((idx, ts)) = self.kill_confirm.take() {
-            if idx == self.selected && ts.elapsed().as_secs() < 2 {
+        let key = session_key(session);
+        if let Some((confirmed, ts)) = self.kill_confirm.take() {
+            if confirmed == key && ts.elapsed().as_secs() < 2 {
                 // Confirmed — verify PID still runs a killable agent before killing
                 let pid = session.pid;
                 let verified = std::process::Command::new("ps")
@@ -780,7 +813,7 @@ impl App {
             .get(&session.session_id)
             .cloned()
             .unwrap_or_else(|| format!("PID {}", session.pid));
-        self.kill_confirm = Some((self.selected, Instant::now()));
+        self.kill_confirm = Some((key, Instant::now()));
         self.set_status(format!("Press x again to kill: {}", name));
     }
 
@@ -1035,6 +1068,11 @@ fn promote_waiting_to_rate_limited(sessions: &mut [AgentSession], rate_limits: &
     }
 }
 
+/// Identifies a session across refreshes, wherever it is in the list.
+fn session_key(s: &AgentSession) -> (u32, String) {
+    (s.pid, s.session_id.clone())
+}
+
 fn is_supported_agent_command(cmd: &str) -> bool {
     crate::collector::process::cmd_has_binary(cmd, "claude")
         || crate::collector::process::cmd_has_binary(cmd, "codex")
@@ -1252,5 +1290,86 @@ mod tests {
         assert!(!is_killable_agent_command(
             "/Applications/Codex.app/Contents/Resources/codex app-server --analytics-default-enabled"
         ));
+    }
+
+    fn app_with_pids(pids: &[u32]) -> App {
+        let mut app = App::new_with_config(
+            Theme::default(),
+            &[],
+            crate::config::PanelVisibility::default(),
+        );
+        app.set_sessions(sessions_with_pids(pids));
+        app
+    }
+
+    fn kill_confirmed_for(app: &App, pid: u32) -> bool {
+        matches!(&app.kill_confirm, Some((key, _)) if key.0 == pid)
+    }
+
+    fn sessions_with_pids(pids: &[u32]) -> Vec<AgentSession> {
+        pids.iter()
+            .map(|&pid| {
+                let mut s = waiting_session("claude");
+                s.pid = pid;
+                s.session_id = format!("sid-{pid}");
+                s
+            })
+            .collect()
+    }
+
+    #[test]
+    fn selection_follows_session_when_list_changes() {
+        let mut app = app_with_pids(&[1, 2, 3]);
+        app.selected = 1;
+        app.set_sessions(sessions_with_pids(&[4, 3, 1, 2]));
+        assert_eq!(app.sessions[app.selected].pid, 2);
+    }
+
+    #[test]
+    fn selection_follows_process_when_session_id_changes() {
+        let mut app = app_with_pids(&[1, 2]);
+        app.selected = 1;
+        let mut next = sessions_with_pids(&[2, 1]);
+        next[0].session_id = "after-clear".to_string();
+        app.set_sessions(next);
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn selection_picks_the_right_session_when_pids_are_shared() {
+        let mut app = app_with_pids(&[1, 1]);
+        app.sessions[1].session_id = "other".to_string();
+        app.selected = 1;
+        let mut next = sessions_with_pids(&[1, 1, 1]);
+        next[2].session_id = "other".to_string();
+        app.set_sessions(next);
+        assert_eq!(app.selected, 2);
+    }
+
+    #[test]
+    fn selection_is_clamped_when_session_ends() {
+        let mut app = app_with_pids(&[1, 2, 3]);
+        app.selected = 2;
+        app.set_sessions(sessions_with_pids(&[1, 2]));
+        assert_eq!(app.selected, 1);
+        app.set_sessions(vec![]);
+        app.set_sessions(sessions_with_pids(&[1]));
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn kill_confirmation_does_not_carry_over_to_another_session() {
+        // PIDs above any real one, so a regression can't kill a live process.
+        let (a, b) = (4_000_000_001, 4_000_000_002);
+        let mut app = app_with_pids(&[a, b]);
+        app.kill_selected();
+        assert!(kill_confirmed_for(&app, a));
+
+        // The row is the same, but another session is on it now.
+        app.set_sessions(sessions_with_pids(&[b, a]));
+        app.selected = 0;
+        app.kill_selected();
+        assert!(!kill_confirmed_for(&app, a));
+        assert!(kill_confirmed_for(&app, b));
     }
 }
