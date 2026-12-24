@@ -133,6 +133,11 @@ hidden_agents = ["codex"]
 claude_config_dirs = ["~/.claude-personal", "~/.claude-work-team"]
 # UI language. Omit or leave empty to auto-detect from LANG.
 language = "zh"
+# List sessions in your own order instead of newest first (macOS and Linux).
+# The command prints one terminal device per line (e.g. /dev/ttys003); abtop
+# runs it about every 10 seconds. Sessions it doesn't list go last.
+# Use single quotes around a command that contains double quotes.
+order_command = 'tmux list-panes -a -F "#{pane_tty}"'
 ```
 
 ### Supported Languages

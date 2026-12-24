@@ -1,6 +1,7 @@
 use crate::collector::{read_rate_limits, McpServer, MultiCollector};
 use crate::host_info::{AgentAggregate, HostMetrics, HostSampler};
 use crate::model::{AgentSession, OrphanPort, RateLimitInfo, SessionStatus};
+use crate::order::SessionOrder;
 use crate::theme::Theme;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -111,6 +112,8 @@ pub struct App {
     pub orphan_ports: Vec<OrphanPort>,
     /// Transient status message shown in the footer (auto-clears after 3s).
     pub status_msg: Option<(String, Instant)>,
+    /// User-defined list order (`order_command`); `None` keeps newest first.
+    order: Option<SessionOrder>,
     /// Kill confirmation: ((pid, session id), timestamp). Expires after 2s.
     kill_confirm: Option<((u32, String), Instant)>,
     pub theme: Theme,
@@ -188,6 +191,7 @@ impl App {
             summary_tx: tx,
             orphan_ports: Vec::new(),
             status_msg: None,
+            order: None,
             kill_confirm: None,
             theme,
             show_context: panels.context,
@@ -216,6 +220,12 @@ impl App {
             help_open: false,
             view_open: false,
         }
+    }
+
+    /// Order the session list by the output of this shell command (see
+    /// [`crate::order`]). An empty command restores the default order.
+    pub fn set_order_command(&mut self, command: &str) {
+        self.order = (!command.trim().is_empty()).then(|| SessionOrder::new(command));
     }
 
     pub fn toggle_help(&mut self) {
@@ -507,7 +517,12 @@ impl App {
     /// spawn subprocesses or consume the user's Claude quota.
     pub fn tick_no_summaries(&mut self) {
         self.collector.set_mcp_suppress(self.mcp_suppress_sessions);
-        let sessions = self.collector.collect();
+        let mut sessions = self.collector.collect();
+        if let Some(order) = &mut self.order {
+            order.refresh();
+            // Stable, so sessions it doesn't list stay newest first.
+            sessions.sort_by_key(|s| order.rank(s.pid));
+        }
         self.set_sessions(sessions);
         self.orphan_ports = self.collector.orphan_ports.clone();
         self.mcp_servers = self.collector.mcp_servers.clone();

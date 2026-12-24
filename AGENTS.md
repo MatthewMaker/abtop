@@ -20,6 +20,7 @@ English is mandatory for all project-facing work and communication.
 src/
 ├── main.rs                 # Entry, terminal setup, event loop, --setup flag
 ├── app.rs                  # App state, tick logic, key handling, summary generation
+├── order.rs                # User-defined session order (order_command)
 ├── setup.rs                # StatusLine hook installation (abtop --setup)
 ├── ui/
 │   └── mod.rs              # All panels in single file: header, context, quota,
@@ -380,6 +381,15 @@ Order (most specific first), mutually exclusive by controlling tty:
 
 Parsing/registry logic is unit-tested in `jump/mod.rs`; the thin `ps`/`osascript`/
 `tmux` I/O wrappers are verified manually.
+
+## Session Order
+
+Sessions are listed newest first. With `order_command` set in `config.toml`,
+`src/order.rs` runs that shell command on a background thread about every 10s
+(5s timeout), maps the ttys it prints to PIDs with `ps`, and sorts the list by
+their position. Sessions it doesn't list go last, newest first. A failed or empty
+run keeps the previous order. Selection and kill confirmation follow the session
+(PID + session id), not the row, because rows can move between refreshes.
 
 ## Privacy
 
